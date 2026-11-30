@@ -45,6 +45,9 @@
   button#go.on { background: #b71c1c; }
   select { font-size: 15px; background: #333; color: #eee; border: 0; border-radius: 8px; padding: 7px 8px; }
   input[type=range] { flex: 1 1 160px; accent-color: #888; }
+  button.sz { font-size: 15px; font-weight: 600; color: #ddd; background: #333; border: 0;
+              border-radius: 8px; padding: 7px 12px; min-width: 42px; }
+  button.sz.sel { background: #777; color: #fff; }
   .dot { width: 26px; height: 26px; border-radius: 50%; border: 2px solid transparent; }
   .dot.sel { border-color: #fff; }
   #hint { font-size: 12px; color: #777; }
@@ -84,7 +87,11 @@
     <div class="dot" data-c="2" style="background:#999"></div>
   </div>
   <div class="row">
-    <span>Aa</span>
+    <span>Tamanho da letra</span>
+    <button class="sz" data-s="32">P</button>
+    <button class="sz" data-s="44">M</button>
+    <button class="sz" data-s="56">G</button>
+    <button class="sz" data-s="72">GG</button>
     <input id="size" type="range" min="24" max="96" step="2">
     <span id="sizeVal"></span>
   </div>
@@ -110,8 +117,8 @@ const $ = id => document.getElementById(id);
 const els = { stage: $("stage"), line: $("line"), status: $("status"), panel: $("panel"),
               go: $("go"), lang: $("lang"), provider: $("provider"), size: $("size"), sizeVal: $("sizeVal") };
 
-const S = Object.assign({ lang: "it-IT|it", provider: "google", size: 52, color: 1 }, load());
-if (S.size > 96) S.size = 52;   // migração da versão anterior
+const S = Object.assign({ lang: "it-IT|it", provider: "google", size: 44, color: 1 }, load());
+if (S.size > 96) S.size = 44;   // migração da versão anterior
 function load() { try { return JSON.parse(localStorage.getItem("legenda") || "{}"); } catch { return {}; } }
 function save() { try { localStorage.setItem("legenda", JSON.stringify(S)); } catch {} }
 
@@ -122,15 +129,11 @@ function render(text) {
   if (text === shownText) return;          // evita redesenho desnecessário
   shownText = text;
   const el = els.line;
-  const max = +S.size, min = Math.max(20, Math.round(max * 0.7));
-  el.style.fontSize = max + "px";
+  el.style.fontSize = S.size + "px";   // tamanho fixo, escolhido pelo usuário
   el.textContent = text;
   if (!text) return;
   const avail = el.clientWidth;
-  // 1) reduz a fonte até 70% do tamanho escolhido
-  let size = max;
-  while (size > min && el.scrollWidth > avail) { size -= 2; el.style.fontSize = size + "px"; }
-  // 2) ainda não coube: mostra só o final da frase
+  // Não coube na linha: mostra só o final da frase (a fonte nunca muda)
   if (el.scrollWidth > avail) {
     const words = text.split(" ");
     while (words.length > 1 && el.scrollWidth > avail) {
@@ -143,6 +146,7 @@ function render(text) {
 function applySettings() {
   els.lang.value = S.lang; els.provider.value = S.provider; els.size.value = S.size;
   els.sizeVal.textContent = S.size + " pt";
+  document.querySelectorAll(".sz").forEach(b => b.classList.toggle("sel", +b.dataset.s === S.size));
   document.querySelectorAll(".dot").forEach(d => d.classList.toggle("sel", +d.dataset.c === S.color));
   els.line.style.color = COLORS[S.color];
   const t = shownText; shownText = null; render(t || "");
@@ -163,6 +167,7 @@ els.panel.addEventListener("click", e => { e.stopPropagation(); showPanel(true);
 els.lang.onchange = () => { S.lang = els.lang.value; save(); if (wantListening) { stopListening(); startListening(); } };
 els.provider.onchange = () => { S.provider = els.provider.value; save(); };
 els.size.oninput = () => { S.size = +els.size.value; save(); applySettings(); };
+document.querySelectorAll(".sz").forEach(b => b.onclick = () => { S.size = +b.dataset.s; save(); applySettings(); });
 document.querySelectorAll(".dot").forEach(d => d.onclick = () => { S.color = +d.dataset.c; save(); applySettings(); });
 els.go.onclick = () => wantListening ? stopListening() : startListening();
 
