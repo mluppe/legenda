@@ -97,10 +97,11 @@
 "use strict";
 
 // ---------- Ajustes de comportamento ----------
-const SILENCE_MS = 900;         // pausa que fecha uma frase
+const SILENCE_MS = 700;         // pausa que fecha uma frase
 const MAX_WORDS = 10;           // frases curtas: cabem em uma linha
-const MIN_PARTIAL_WORDS = 3;    // não mostra fragmentos muito curtos
-const PARTIAL_GAP_MS = 800;     // atualização máxima da frase em andamento
+const MIN_PARTIAL_WORDS = 2;    // não mostra fragmentos de 1 palavra
+const PARTIAL_GAP_MS = 300;     // intervalo mínimo entre traduções da frase em andamento
+const MAX_INFLIGHT = 2;         // traduções simultâneas (não espera a anterior terminar)
 const CLEAR_AFTER_MS = 5000;    // linha some após silêncio
 const SESSION_MAX_MS = 50000;   // reinicia o reconhecedor durante uma pausa
 const COLORS = ["#ffffff", "#ffc240", "#999999"];
@@ -274,36 +275,42 @@ setInterval(() => {
 }, 200);
 
 // ---------- Tradução ----------
-// Frases fechadas têm prioridade. Da frase em andamento só vale a versão mais recente,
-// no máximo a cada PARTIAL_GAP_MS: menos trocas na tela, leitura mais estável.
-const finals = [];
-let partial = null, busy = false, segId = 0, shownSeg = -1, shownFinal = false, lastPartialAt = 0, clearTimer = null;
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Pedidos em paralelo: frases fechadas saem na hora; a frase em andamento sai a cada
+// PARTIAL_GAP_MS sem esperar a resposta anterior. Respostas fora de ordem são descartadas.
+let pendingPartial = null, partialTimer = null, inflight = 0, reqSeq = 0;
+let segId = 0, shownSeg = -1, shownFinal = false, shownN = 0, lastPartialAt = 0, clearTimer = null;
 
 function onSegment(text, isFinal) {
   text = text.trim();
   if (!text) return;
-  if (isFinal) { finals.push({ seg: segId, text, fin: true }); partial = null; segId++; }
-  else if (text.split(" ").length >= MIN_PARTIAL_WORDS) partial = { seg: segId, text, fin: false };
-  pump();
+  if (isFinal) {
+    pendingPartial = null;
+    send({ seg: segId, text, fin: true });
+    segId++;
+  } else if (text.split(" ").length >= MIN_PARTIAL_WORDS) {
+    pendingPartial = { seg: segId, text, fin: false };
+    schedulePartial();
+  }
 }
 
-async function pump() {
-  if (busy) return;
-  busy = true;
-  try {
-    while (true) {
-      let job = finals.shift();
-      if (!job) {
-        if (!partial) break;
-        const wait = PARTIAL_GAP_MS - (Date.now() - lastPartialAt);
-        if (wait > 0) { await sleep(wait); if (finals.length) continue; if (!partial) break; }
-        job = partial; partial = null; lastPartialAt = Date.now();
-      }
-      try { apply(await translate(job.text), job); }
-      catch { setStatus("Erro de tradução (verifique a internet)"); }
-    }
-  } finally { busy = false; }
+function schedulePartial() {
+  if (!pendingPartial || partialTimer) return;
+  const wait = Math.max(0, PARTIAL_GAP_MS - (Date.now() - lastPartialAt));
+  if (wait === 0 && inflight < MAX_INFLIGHT) {
+    const job = pendingPartial; pendingPartial = null; lastPartialAt = Date.now();
+    send(job);
+  } else {
+    partialTimer = setTimeout(() => { partialTimer = null; schedulePartial(); }, wait || 60);
+  }
+}
+
+function send(job) {
+  job.n = ++reqSeq;
+  inflight++;
+  translate(job.text)
+    .then(t => apply(t, job))
+    .catch(() => setStatus("Erro de tradução (verifique a internet)"))
+    .finally(() => { inflight--; schedulePartial(); });
 }
 
 function apply(translated, job) {
@@ -311,10 +318,11 @@ function apply(translated, job) {
     if (job.seg < shownSeg) return;              // já há frase mais nova na tela
     shownSeg = job.seg; shownFinal = true;
   } else {
-    if (job.seg !== segId) return;               // parcial obsoleta
-    if (job.seg === shownSeg && shownFinal) return;
+    if (job.seg !== segId) return;               // parcial de frase já fechada
+    if (job.seg === shownSeg && (shownFinal || job.n < shownN)) return;  // resposta atrasada
     shownSeg = job.seg; shownFinal = false;
   }
+  shownN = job.n;
   render(translated);
   if (els.status.textContent.startsWith("Erro")) setStatus("");
   clearTimeout(clearTimer);
@@ -333,7 +341,7 @@ async function translate(text) {
 
 async function fetchJSON(url) {
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 5000);
+  const t = setTimeout(() => ctrl.abort(), 3000);
   try {
     const res = await fetch(url, { signal: ctrl.signal });
     if (!res.ok) throw new Error("HTTP " + res.status);
@@ -359,7 +367,7 @@ async function myMemory(text, src) {
 }
 
 function resetSubtitles() {
-  finals.length = 0; partial = null; segId++; shownSeg = -1; shownFinal = false;
+  pendingPartial = null; segId++; shownSeg = -1; shownFinal = false; shownN = reqSeq;
   render("");
 }
 
