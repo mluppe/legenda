@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Legenda">
+<meta name="theme-color" content="#000000">
+<title>Legenda ao Vivo</title>
+<style>
+  html, body {
+    margin: 0; height: 100%; background: #000; color: #fff; overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+    -webkit-user-select: none; user-select: none;
+    -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+  }
+  #stage {
+    position: fixed; inset: 0; box-sizing: border-box;
+    padding: calc(env(safe-area-inset-top) + 6px) calc(env(safe-area-inset-right) + 18px)
+             calc(env(safe-area-inset-bottom) + 8px) calc(env(safe-area-inset-left) + 18px);
+    display: flex; flex-direction: column; justify-content: flex-end; text-align: center;
+  }
+  #curBox { flex: 1 1 auto; min-height: 0; overflow: hidden;
+            display: flex; align-items: flex-end; justify-content: center; }
+  #cur  { font-weight: 700; line-height: 1.08; overflow-wrap: break-word; max-width: 100%; }
+  #prev { font-weight: 500; line-height: 1.1; opacity: .4; margin-top: 4px;
+          display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  #orig { color: #666; font-size: 18px; line-height: 1.2; margin-bottom: 4px;
+          display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  #status { color: #555; font-size: 18px; padding: 6px; }
+  .hidden { display: none !important; }
+
+  #panel {
+    position: fixed; z-index: 10; box-sizing: border-box;
+    top: calc(env(safe-area-inset-top) + 8px);
+    left: calc(env(safe-area-inset-left) + 24px); right: calc(env(safe-area-inset-right) + 24px);
+    background: rgba(22,22,22,.96); border-radius: 16px; padding: 14px 16px;
+    display: flex; flex-direction: column; gap: 12px; font-size: 15px; color: #ccc;
+    transition: opacity .25s;
+  }
+  #panel.off { opacity: 0; pointer-events: none; }
+  .row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .grow { flex: 1 1 auto; }
+  button#go { font-size: 17px; font-weight: 600; color: #fff; border: 0; border-radius: 999px;
+              padding: 9px 22px; background: #2e7d32; }
+  button#go.on { background: #b71c1c; }
+  select { font-size: 15px; background: #333; color: #eee; border: 0; border-radius: 8px; padding: 7px 8px; }
+  input[type=range] { flex: 1 1 120px; accent-color: #888; }
+  .dot { width: 26px; height: 26px; border-radius: 50%; border: 2px solid transparent; }
+  .dot.sel { border-color: #fff; }
+  label { display: flex; align-items: center; gap: 6px; }
+  input[type=checkbox] { width: 20px; height: 20px; accent-color: #888; }
+  #hint { font-size: 12px; color: #777; }
+
+  #rotate { display: none; }
+  @media (orientation: portrait) {
+    #rotate { display: flex; position: fixed; inset: 0; z-index: 50; background: #000; color: #888;
+              align-items: center; justify-content: center; text-align: center; padding: 30px;
+              font-size: 22px; line-height: 1.4; }
+  }
+</style>
+</head>
+<body>
+
+<div id="stage">
+  <div id="orig" class="hidden"></div>
+  <div id="curBox"><div id="cur"></div></div>
+  <div id="prev"></div>
+  <div id="status">Toque em Iniciar</div>
+</div>
+
+<div id="panel">
+  <div class="row">
+    <button id="go">▶ Iniciar</button>
+    <select id="lang">
+      <option value="it-IT|it">Italiano → Português</option>
+      <option value="en-US|en">Inglês → Português</option>
+      <option value="es-ES|es">Espanhol → Português</option>
+      <option value="fr-FR|fr">Francês → Português</option>
+      <option value="de-DE|de">Alemão → Português</option>
+    </select>
+    <select id="provider">
+      <option value="google">Tradutor: Google</option>
+      <option value="mymemory">Tradutor: MyMemory</option>
+    </select>
+    <span class="grow"></span>
+    <div class="dot" data-c="0" style="background:#fff"></div>
+    <div class="dot" data-c="1" style="background:#ffc240"></div>
+    <div class="dot" data-c="2" style="background:#999"></div>
+  </div>
+  <div class="row">
+    <span>Aa</span>
+    <input id="size" type="range" min="32" max="160" step="2">
+    <label><input id="showPrev" type="checkbox"> Frase anterior</label>
+    <label><input id="showOrig" type="checkbox"> Original</label>
+  </div>
+  <div id="hint">Toque na tela para mostrar/ocultar este painel. Baixe o brilho do iPhone no Centro de Controle.</div>
+</div>
+
+<div id="rotate">Gire o iPhone para a horizontal ↻</div>
+
+<script>
+"use strict";
+
+// ---------- Configurações ----------
+const SILENCE_MS = 1100;        // pausa que fecha uma frase
+const MAX_WORDS = 22;           // tamanho máximo de uma legenda
+const PARTIAL_GAP_MS = 500;     // intervalo mínimo entre traduções parciais
+const CLEAR_AFTER_MS = 6000;    // legenda some após silêncio
+const SESSION_MAX_MS = 50000;   // reinicia o reconhecedor (em uma pausa)
+const COLORS = ["#ffffff", "#ffc240", "#999999"];
+
+const $ = id => document.getElementById(id);
+const els = { stage: $("stage"), cur: $("cur"), curBox: $("curBox"), prev: $("prev"), orig: $("orig"),
+              status: $("status"), panel: $("panel"), go: $("go"), lang: $("lang"),
+              provider: $("provider"), size: $("size"), showPrev: $("showPrev"), showOrig: $("showOrig") };
+
+const S = Object.assign(
+  { lang: "it-IT|it", provider: "google", size: 90, color: 1, showPrev: true, showOrig: false },
+  load()
+);
+function load() { try { return JSON.parse(localStorage.getItem("legenda") || "{}"); } catch { return {}; } }
+function save() { try { localStorage.setItem("legenda", JSON.stringify(S)); } catch {} }
+
+// ---------- UI ----------
+function applySettings() {
+  els.lang.value = S.lang; els.provider.value = S.provider; els.size.value = S.size;
+  els.showPrev.checked = S.showPrev; els.showOrig.checked = S.showOrig;
+  document.querySelectorAll(".dot").forEach(d => d.classList.toggle("sel", +d.dataset.c === S.color));
+  els.cur.style.color = COLORS[S.color]; els.prev.style.color = COLORS[S.color];
+  els.prev.style.fontSize = Math.round(S.size * 0.5) + "px";
+  els.prev.classList.toggle("hidden", !S.showPrev);
+  els.orig.classList.toggle("hidden", !S.showOrig);
+  fit();
+}
+
+function fit() {   // maior fonte possível que caiba na área
+  const el = els.cur, box = els.curBox;
+  let size = +S.size;
+  el.style.fontSize = size + "px";
+  while (size > 18 && (el.scrollHeight > box.clientHeight || el.scrollWidth > box.clientWidth)) {
+    size -= 3; el.style.fontSize = size + "px";
+  }
+}
+window.addEventListener("resize", fit);
+
+function setStatus(msg) { els.status.textContent = msg; els.status.classList.toggle("hidden", !msg); }
+
+let hideTimer = null;
+function showPanel(show) {
+  els.panel.classList.toggle("off", !show);
+  clearTimeout(hideTimer);
+  if (show && wantListening) hideTimer = setTimeout(() => showPanel(false), 4000);
+}
+els.stage.addEventListener("click", () => showPanel(els.panel.classList.contains("off")));
+els.panel.addEventListener("click", e => { e.stopPropagation(); showPanel(true); });
+
+els.lang.onchange = () => { S.lang = els.lang.value; save(); if (wantListening) { stopListening(); startListening(); } };
+els.provider.onchange = () => { S.provider = els.provider.value; save(); };
+els.size.oninput = () => { S.size = +els.size.value; save(); applySettings(); };
+els.showPrev.onchange = () => { S.showPrev = els.showPrev.checked; save(); applySettings(); };
+els.showOrig.onchange = () => { S.showOrig = els.showOrig.checked; save(); applySettings(); };
+document.querySelectorAll(".dot").forEach(d => d.onclick = () => { S.color = +d.dataset.c; save(); applySettings(); });
+els.go.onclick = () => wantListening ? stopListening() : startListening();
+
+function updateButton() {
+  els.go.textContent = wantListening ? "■ Parar" : "▶ Iniciar";
+  els.go.classList.toggle("on", wantListening);
+}
+
+// ---------- Manter a tela acesa ----------
+let wakeLock = null;
+async function keepAwake() {
+  try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch {}
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && wantListening) keepAwake();
+});
+
+// ---------- Reconhecimento de fala ----------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, wantListening = false;
+let committedWords = 0, lastWords = [], segText = "", lastChange = 0, sessionStart = 0;
+
+function startListening() {
+  if (!SR) {
+    setStatus("Este navegador não tem reconhecimento de fala. No iPhone use o Safari e ative Siri e Ditado em Ajustes.");
+    return;
+  }
+  wantListening = true;
+  resetSubtitles();
+  updateButton();
+  keepAwake();
+  setStatus("Ouvindo…");
+  startRec();
+  showPanel(true);
+}
+
+function stopListening() {
+  wantListening = false;
+  updateButton();
+  if (rec) { try { rec.stop(); } catch {} }
+  try { wakeLock && wakeLock.release(); } catch {}
+  wakeLock = null;
+  setStatus("Parado");
+  showPanel(true);
+}
+
+function startRec() {
+  const r = new SR();
+  rec = r;
+  r.lang = S.lang.split("|")[0];
+  r.continuous = true;
+  r.interimResults = true;
+  r.maxAlternatives = 1;
+  committedWords = 0; lastWords = []; segText = ""; sessionStart = Date.now(); lastChange = Date.now();
+
+  r.onresult = e => {
+    if (rec !== r) return;
+    let full = "";
+    for (let i = 0; i < e.results.length; i++) full += e.results[i][0].transcript + " ";
+    const words = full.trim().split(/\s+/).filter(Boolean);
+
+    if (words.length < committedWords) {
+      // O reconhecedor revisou ou reiniciou o texto
+      committedWords = (lastWords[0] && words[0] !== lastWords[0]) ? 0 : words.length;
+    }
+    lastWords = words;
+    const seg = words.slice(committedWords).join(" ");
+    if (seg && seg !== segText) {
+      segText = seg;
+      lastChange = Date.now();
+      if (els.status.textContent === "Ouvindo…") setStatus("");
+      onSegment(seg, false);
+      if (words.length - committedWords >= MAX_WORDS) commit();
+    }
+  };
+
+  r.onerror = e => {
+    if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+      wantListening = false; updateButton();
+      setStatus("Sem permissão de microfone/fala. Ajustes › Safari › Microfone, e ative Siri e Ditado.");
+    } else if (e.error === "network") {
+      setStatus("Sem internet para o reconhecimento de fala.");
+    }
+  };
+
+  r.onend = () => {
+    if (rec !== r) return;
+    if (segText) commit();
+    rec = null;
+    if (wantListening) setTimeout(() => { if (wantListening && !rec) startRec(); }, 120);
+  };
+
+  try { r.start(); } catch (err) { setStatus("Não foi possível iniciar: " + err.message); }
+}
+
+function commit() {
+  if (segText) onSegment(segText, true);
+  segText = "";
+  committedWords = lastWords.length;
+}
+
+setInterval(() => {
+  if (!wantListening || !rec) return;
+  const now = Date.now();
+  if (segText && now - lastChange > SILENCE_MS) {
+    commit();
+    if (now - sessionStart > SESSION_MAX_MS) { try { rec.stop(); } catch {} }  // renova durante a pausa
+  } else if (!segText && now - sessionStart > SESSION_MAX_MS && now - lastChange > SILENCE_MS) {
+    try { rec.stop(); } catch {}
+  }
+}, 250);
+
+// ---------- Tradução ----------
+const finals = [];
+let partial = null, busy = false, segId = 0, curSeg = -1, lastPartialAt = 0, clearTimer = null;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function onSegment(text, isFinal) {
+  text = text.trim();
+  if (!text) return;
+  els.orig.textContent = text;
+  if (isFinal) { finals.push({ seg: segId, text, fin: true }); partial = null; segId++; }
+  else partial = { seg: segId, text, fin: false };
+  pump();
+}
+
+async function pump() {
+  if (busy) return;
+  busy = true;
+  try {
+    while (true) {
+      let job = finals.shift();
+      if (!job) {
+        if (!partial) break;
+        const wait = PARTIAL_GAP_MS - (Date.now() - lastPartialAt);
+        if (wait > 0) { await sleep(wait); if (finals.length) continue; if (!partial) break; }
+        job = partial; partial = null; lastPartialAt = Date.now();
+      }
+      try {
+        apply(await translate(job.text), job);
+      } catch (err) {
+        setStatus("Erro de tradução (verifique a internet)");
+      }
+    }
+  } finally { busy = false; }
+}
+
+async function translate(text) {
+  const src = S.lang.split("|")[1];
+  const order = S.provider === "mymemory" ? [myMemory, google] : [google, myMemory];
+  let lastErr;
+  for (const fn of order) {
+    try { return await fn(text, src); } catch (e) { lastErr = e; }
+  }
+  throw lastErr;
+}
+
+async function fetchJSON(url) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 5000);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return await res.json();
+  } finally { clearTimeout(t); }
+}
+
+async function google(text, src) {
+  const url = "https://translate.googleapis.com/translate_a/single?client=gtx&dt=t" +
+              "&sl=" + src + "&tl=pt&q=" + encodeURIComponent(text);
+  const data = await fetchJSON(url);
+  const out = (data[0] || []).map(p => p[0]).join("").trim();
+  if (!out) throw new Error("vazio");
+  return out;
+}
+
+async function myMemory(text, src) {
+  const url = "https://api.mymemory.translated.net/get?langpair=" + src + "|pt-BR&q=" + encodeURIComponent(text);
+  const data = await fetchJSON(url);
+  const out = data && data.responseData && data.responseData.translatedText;
+  if (!out || data.responseStatus !== 200) throw new Error("falhou");
+  return out;
+}
+
+function apply(translated, job) {
+  if (job.fin) {
+    if (curSeg <= job.seg) { setCur(translated); curSeg = job.seg; }
+    else els.prev.textContent = translated;
+  } else {
+    if (job.seg !== segId) return;                 // parcial obsoleta
+    if (job.seg !== curSeg) {
+      if (els.cur.textContent) els.prev.textContent = els.cur.textContent;
+      curSeg = job.seg;
+    }
+    setCur(translated);
+  }
+  if (els.status.textContent.startsWith("Erro")) setStatus("");
+  clearTimeout(clearTimer);
+  clearTimer = setTimeout(() => { setCur(""); els.prev.textContent = ""; els.orig.textContent = ""; }, CLEAR_AFTER_MS);
+}
+
+function setCur(t) { els.cur.textContent = t; fit(); }
+
+function resetSubtitles() {
+  finals.length = 0; partial = null; segId++; curSeg = -1;
+  setCur(""); els.prev.textContent = ""; els.orig.textContent = "";
+}
+
+applySettings();
+if (!SR) setStatus("Reconhecimento de fala indisponível neste navegador. Use o Safari no iPhone.");
+</script>
+</body>
+</html>
