@@ -18,18 +18,16 @@
   }
   #stage {
     position: fixed; inset: 0; box-sizing: border-box;
-    padding: calc(env(safe-area-inset-top) + 6px) calc(env(safe-area-inset-right) + 18px)
-             calc(env(safe-area-inset-bottom) + 8px) calc(env(safe-area-inset-left) + 18px);
-    display: flex; flex-direction: column; justify-content: flex-end; text-align: center;
+    padding: env(safe-area-inset-top) calc(env(safe-area-inset-right) + 16px)
+             env(safe-area-inset-bottom) calc(env(safe-area-inset-left) + 16px);
+    display: flex; flex-direction: column; justify-content: center; align-items: center;
   }
-  #curBox { flex: 1 1 auto; min-height: 0; overflow: hidden;
-            display: flex; align-items: flex-end; justify-content: center; }
-  #cur  { font-weight: 700; line-height: 1.08; overflow-wrap: break-word; max-width: 100%; }
-  #prev { font-weight: 500; line-height: 1.1; opacity: .4; margin-top: 4px;
-          display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  #orig { color: #666; font-size: 18px; line-height: 1.2; margin-bottom: 4px;
-          display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  #status { color: #555; font-size: 18px; padding: 6px; }
+  /* Uma única linha, sempre */
+  #line {
+    width: 100%; text-align: center; white-space: nowrap; overflow: hidden;
+    font-weight: 700; line-height: 1.15;
+  }
+  #status { color: #555; font-size: 17px; padding: 8px; text-align: center; }
   .hidden { display: none !important; }
 
   #panel {
@@ -38,20 +36,17 @@
     left: calc(env(safe-area-inset-left) + 24px); right: calc(env(safe-area-inset-right) + 24px);
     background: rgba(22,22,22,.96); border-radius: 16px; padding: 14px 16px;
     display: flex; flex-direction: column; gap: 12px; font-size: 15px; color: #ccc;
-    transition: opacity .25s;
   }
-  #panel.off { opacity: 0; pointer-events: none; }
+  #panel.off { display: none; }
   .row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
   .grow { flex: 1 1 auto; }
   button#go { font-size: 17px; font-weight: 600; color: #fff; border: 0; border-radius: 999px;
               padding: 9px 22px; background: #2e7d32; }
   button#go.on { background: #b71c1c; }
   select { font-size: 15px; background: #333; color: #eee; border: 0; border-radius: 8px; padding: 7px 8px; }
-  input[type=range] { flex: 1 1 120px; accent-color: #888; }
+  input[type=range] { flex: 1 1 160px; accent-color: #888; }
   .dot { width: 26px; height: 26px; border-radius: 50%; border: 2px solid transparent; }
   .dot.sel { border-color: #fff; }
-  label { display: flex; align-items: center; gap: 6px; }
-  input[type=checkbox] { width: 20px; height: 20px; accent-color: #888; }
   #hint { font-size: 12px; color: #777; }
 
   #rotate { display: none; }
@@ -65,9 +60,7 @@
 <body>
 
 <div id="stage">
-  <div id="orig" class="hidden"></div>
-  <div id="curBox"><div id="cur"></div></div>
-  <div id="prev"></div>
+  <div id="line"></div>
   <div id="status">Toque em Iniciar</div>
 </div>
 
@@ -92,11 +85,10 @@
   </div>
   <div class="row">
     <span>Aa</span>
-    <input id="size" type="range" min="32" max="160" step="2">
-    <label><input id="showPrev" type="checkbox"> Frase anterior</label>
-    <label><input id="showOrig" type="checkbox"> Original</label>
+    <input id="size" type="range" min="24" max="96" step="2">
+    <span id="sizeVal"></span>
   </div>
-  <div id="hint">Toque na tela para mostrar/ocultar este painel. Baixe o brilho do iPhone no Centro de Controle.</div>
+  <div id="hint">Toque na tela para mostrar/ocultar o painel. Baixe o brilho do iPhone no Centro de Controle.</div>
 </div>
 
 <div id="rotate">Gire o iPhone para a horizontal ↻</div>
@@ -104,47 +96,57 @@
 <script>
 "use strict";
 
-// ---------- Configurações ----------
-const SILENCE_MS = 1100;        // pausa que fecha uma frase
-const MAX_WORDS = 22;           // tamanho máximo de uma legenda
-const PARTIAL_GAP_MS = 500;     // intervalo mínimo entre traduções parciais
-const CLEAR_AFTER_MS = 6000;    // legenda some após silêncio
-const SESSION_MAX_MS = 50000;   // reinicia o reconhecedor (em uma pausa)
+// ---------- Ajustes de comportamento ----------
+const SILENCE_MS = 900;         // pausa que fecha uma frase
+const MAX_WORDS = 10;           // frases curtas: cabem em uma linha
+const MIN_PARTIAL_WORDS = 3;    // não mostra fragmentos muito curtos
+const PARTIAL_GAP_MS = 800;     // atualização máxima da frase em andamento
+const CLEAR_AFTER_MS = 5000;    // linha some após silêncio
+const SESSION_MAX_MS = 50000;   // reinicia o reconhecedor durante uma pausa
 const COLORS = ["#ffffff", "#ffc240", "#999999"];
 
 const $ = id => document.getElementById(id);
-const els = { stage: $("stage"), cur: $("cur"), curBox: $("curBox"), prev: $("prev"), orig: $("orig"),
-              status: $("status"), panel: $("panel"), go: $("go"), lang: $("lang"),
-              provider: $("provider"), size: $("size"), showPrev: $("showPrev"), showOrig: $("showOrig") };
+const els = { stage: $("stage"), line: $("line"), status: $("status"), panel: $("panel"),
+              go: $("go"), lang: $("lang"), provider: $("provider"), size: $("size"), sizeVal: $("sizeVal") };
 
-const S = Object.assign(
-  { lang: "it-IT|it", provider: "google", size: 90, color: 1, showPrev: true, showOrig: false },
-  load()
-);
+const S = Object.assign({ lang: "it-IT|it", provider: "google", size: 52, color: 1 }, load());
+if (S.size > 96) S.size = 52;   // migração da versão anterior
 function load() { try { return JSON.parse(localStorage.getItem("legenda") || "{}"); } catch { return {}; } }
 function save() { try { localStorage.setItem("legenda", JSON.stringify(S)); } catch {} }
 
-// ---------- UI ----------
-function applySettings() {
-  els.lang.value = S.lang; els.provider.value = S.provider; els.size.value = S.size;
-  els.showPrev.checked = S.showPrev; els.showOrig.checked = S.showOrig;
-  document.querySelectorAll(".dot").forEach(d => d.classList.toggle("sel", +d.dataset.c === S.color));
-  els.cur.style.color = COLORS[S.color]; els.prev.style.color = COLORS[S.color];
-  els.prev.style.fontSize = Math.round(S.size * 0.5) + "px";
-  els.prev.classList.toggle("hidden", !S.showPrev);
-  els.orig.classList.toggle("hidden", !S.showOrig);
-  fit();
-}
+// ---------- Linha única ----------
+let shownText = "";
 
-function fit() {   // maior fonte possível que caiba na área
-  const el = els.cur, box = els.curBox;
-  let size = +S.size;
-  el.style.fontSize = size + "px";
-  while (size > 18 && (el.scrollHeight > box.clientHeight || el.scrollWidth > box.clientWidth)) {
-    size -= 3; el.style.fontSize = size + "px";
+function render(text) {
+  if (text === shownText) return;          // evita redesenho desnecessário
+  shownText = text;
+  const el = els.line;
+  const max = +S.size, min = Math.max(20, Math.round(max * 0.7));
+  el.style.fontSize = max + "px";
+  el.textContent = text;
+  if (!text) return;
+  const avail = el.clientWidth;
+  // 1) reduz a fonte até 70% do tamanho escolhido
+  let size = max;
+  while (size > min && el.scrollWidth > avail) { size -= 2; el.style.fontSize = size + "px"; }
+  // 2) ainda não coube: mostra só o final da frase
+  if (el.scrollWidth > avail) {
+    const words = text.split(" ");
+    while (words.length > 1 && el.scrollWidth > avail) {
+      words.shift();
+      el.textContent = "…" + words.join(" ");
+    }
   }
 }
-window.addEventListener("resize", fit);
+
+function applySettings() {
+  els.lang.value = S.lang; els.provider.value = S.provider; els.size.value = S.size;
+  els.sizeVal.textContent = S.size + " pt";
+  document.querySelectorAll(".dot").forEach(d => d.classList.toggle("sel", +d.dataset.c === S.color));
+  els.line.style.color = COLORS[S.color];
+  const t = shownText; shownText = null; render(t || "");
+}
+window.addEventListener("resize", () => { const t = shownText; shownText = null; render(t || ""); });
 
 function setStatus(msg) { els.status.textContent = msg; els.status.classList.toggle("hidden", !msg); }
 
@@ -160,8 +162,6 @@ els.panel.addEventListener("click", e => { e.stopPropagation(); showPanel(true);
 els.lang.onchange = () => { S.lang = els.lang.value; save(); if (wantListening) { stopListening(); startListening(); } };
 els.provider.onchange = () => { S.provider = els.provider.value; save(); };
 els.size.oninput = () => { S.size = +els.size.value; save(); applySettings(); };
-els.showPrev.onchange = () => { S.showPrev = els.showPrev.checked; save(); applySettings(); };
-els.showOrig.onchange = () => { S.showOrig = els.showOrig.checked; save(); applySettings(); };
 document.querySelectorAll(".dot").forEach(d => d.onclick = () => { S.color = +d.dataset.c; save(); applySettings(); });
 els.go.onclick = () => wantListening ? stopListening() : startListening();
 
@@ -170,7 +170,7 @@ function updateButton() {
   els.go.classList.toggle("on", wantListening);
 }
 
-// ---------- Manter a tela acesa ----------
+// ---------- Tela acesa ----------
 let wakeLock = null;
 async function keepAwake() {
   try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch {}
@@ -224,7 +224,6 @@ function startRec() {
     const words = full.trim().split(/\s+/).filter(Boolean);
 
     if (words.length < committedWords) {
-      // O reconhecedor revisou ou reiniciou o texto
       committedWords = (lastWords[0] && words[0] !== lastWords[0]) ? 0 : words.length;
     }
     lastWords = words;
@@ -268,23 +267,24 @@ setInterval(() => {
   const now = Date.now();
   if (segText && now - lastChange > SILENCE_MS) {
     commit();
-    if (now - sessionStart > SESSION_MAX_MS) { try { rec.stop(); } catch {} }  // renova durante a pausa
+    if (now - sessionStart > SESSION_MAX_MS) { try { rec.stop(); } catch {} }
   } else if (!segText && now - sessionStart > SESSION_MAX_MS && now - lastChange > SILENCE_MS) {
     try { rec.stop(); } catch {}
   }
-}, 250);
+}, 200);
 
 // ---------- Tradução ----------
+// Frases fechadas têm prioridade. Da frase em andamento só vale a versão mais recente,
+// no máximo a cada PARTIAL_GAP_MS: menos trocas na tela, leitura mais estável.
 const finals = [];
-let partial = null, busy = false, segId = 0, curSeg = -1, lastPartialAt = 0, clearTimer = null;
+let partial = null, busy = false, segId = 0, shownSeg = -1, shownFinal = false, lastPartialAt = 0, clearTimer = null;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 function onSegment(text, isFinal) {
   text = text.trim();
   if (!text) return;
-  els.orig.textContent = text;
   if (isFinal) { finals.push({ seg: segId, text, fin: true }); partial = null; segId++; }
-  else partial = { seg: segId, text, fin: false };
+  else if (text.split(" ").length >= MIN_PARTIAL_WORDS) partial = { seg: segId, text, fin: false };
   pump();
 }
 
@@ -300,13 +300,25 @@ async function pump() {
         if (wait > 0) { await sleep(wait); if (finals.length) continue; if (!partial) break; }
         job = partial; partial = null; lastPartialAt = Date.now();
       }
-      try {
-        apply(await translate(job.text), job);
-      } catch (err) {
-        setStatus("Erro de tradução (verifique a internet)");
-      }
+      try { apply(await translate(job.text), job); }
+      catch { setStatus("Erro de tradução (verifique a internet)"); }
     }
   } finally { busy = false; }
+}
+
+function apply(translated, job) {
+  if (job.fin) {
+    if (job.seg < shownSeg) return;              // já há frase mais nova na tela
+    shownSeg = job.seg; shownFinal = true;
+  } else {
+    if (job.seg !== segId) return;               // parcial obsoleta
+    if (job.seg === shownSeg && shownFinal) return;
+    shownSeg = job.seg; shownFinal = false;
+  }
+  render(translated);
+  if (els.status.textContent.startsWith("Erro")) setStatus("");
+  clearTimeout(clearTimer);
+  clearTimer = setTimeout(() => render(""), CLEAR_AFTER_MS);
 }
 
 async function translate(text) {
@@ -346,28 +358,9 @@ async function myMemory(text, src) {
   return out;
 }
 
-function apply(translated, job) {
-  if (job.fin) {
-    if (curSeg <= job.seg) { setCur(translated); curSeg = job.seg; }
-    else els.prev.textContent = translated;
-  } else {
-    if (job.seg !== segId) return;                 // parcial obsoleta
-    if (job.seg !== curSeg) {
-      if (els.cur.textContent) els.prev.textContent = els.cur.textContent;
-      curSeg = job.seg;
-    }
-    setCur(translated);
-  }
-  if (els.status.textContent.startsWith("Erro")) setStatus("");
-  clearTimeout(clearTimer);
-  clearTimer = setTimeout(() => { setCur(""); els.prev.textContent = ""; els.orig.textContent = ""; }, CLEAR_AFTER_MS);
-}
-
-function setCur(t) { els.cur.textContent = t; fit(); }
-
 function resetSubtitles() {
-  finals.length = 0; partial = null; segId++; curSeg = -1;
-  setCur(""); els.prev.textContent = ""; els.orig.textContent = "";
+  finals.length = 0; partial = null; segId++; shownSeg = -1; shownFinal = false;
+  render("");
 }
 
 applySettings();
